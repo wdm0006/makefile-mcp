@@ -139,7 +139,7 @@ Case-insensitive literal substring search over a cached execution's full output.
 
 - Execution-tuning short options: `-B -d -e -i -j -k -l -n -O -q -R -r -s -w` (`-j` and `-l` may take a value, attached like `-j4` or separated like `-j 4`; `-O` takes an attached value like `-Oline`)
 - Execution-tuning long options, no value: `--keep-going --silent --quiet --ignore-errors --dry-run --just-print --recon --print-directory --no-print-directory --always-make --no-builtin-rules --no-builtin-variables --environment-overrides --question --trace --warn-undefined-variables`
-- Long options with a value: `--jobs`, `--load-average`, `--max-load` (attached `--jobs=4` or separated `--jobs 4`); optional attached value: `--output-sync`, `--debug`
+- Long options with a value: `--jobs`, `--load-average`, `--max-load` (attached `--jobs=4` or separated `--jobs 4`; a separated value must be numeric, because make treats anything else as another target or option); optional attached value: `--output-sync`, `--debug`
 - Variable assignments with literal values: `NAME=value`, `NAME:=value`, `NAME::=value`, `NAME+=value`, `NAME?=value`
 
 **Rejected** (structured error returned to the caller):
@@ -149,6 +149,9 @@ Case-insensitive literal substring search over a cached execution's full output.
 - Any option outside the sets above, including options that change what make builds or where it runs: `-f`/`--file`, `-C`/`--directory`, `-I`/`--include-dir`, `-o`, `-W`
 - Assignments using make's `!=` shell-assignment operator — its value would be run through a shell
 - Assignment values containing make expansion references (`$(...)` or `${...}`) — make evaluates these itself, so `X=$(shell ...)` would execute a command even with a literal shell disabled
+- Assignments to variables make itself interprets: `SHELL`, `MAKESHELL`, `MAKEFILES`, `MAKEFLAGS`, `GNUMAKEFLAGS`, `MFLAGS`
+
+**Not covered:** a variable your own recipes expand. If a recipe runs `$(PYTHON) build.py` or `pytest $(ARGS)`, the caller chooses the program or shell text that lands there. Use `--include` to expose only targets whose variables you are willing to let the caller set.
 
 The test suite proves these guards against real GNU make, including control tests showing that make does execute `X=$(shell ...)` and `X!=...` values if validation were bypassed.
 

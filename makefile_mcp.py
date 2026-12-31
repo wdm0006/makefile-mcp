@@ -43,7 +43,8 @@ ADDITIONAL_ARGS_HINT = (
     "--dry-run, --just-print, --recon, --print-directory, --no-print-directory, --always-make, "
     "--no-builtin-rules, --no-builtin-variables, --environment-overrides, --question, --trace, "
     "--warn-undefined-variables, --jobs[=N], --load-average[=N], --max-load[=N], --output-sync[=TYPE], "
-    "--debug[=FLAGS]. Target names, --, and other options are rejected."
+    "--debug[=FLAGS]. Option values must be numeric when separated by a space. Target names, --, other options, "
+    "and overrides of SHELL, MAKEFILES or MAKEFLAGS are rejected."
 )
 
 # Default byte budget (UTF-8 stdout + stderr) for the whole output cache.
@@ -460,7 +461,7 @@ def validate_filter_names(all_targets: Dict[str, str], include: Optional[Set[str
 # NAME+=value, NAME?=value, NAME!=value. These override variables and cannot select
 # another target, load another makefile, or change directory. Their values are still
 # make source, so the operator and the value are constrained further below.
-_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*(::|:|\+|\?|!)?=")
+_ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*)(::|:|\+|\?|!)?=")
 
 # make expands a command-line variable's value itself, so a function reference such
 # as $(shell ...) runs a command even when no recipe reads the variable. shell=False
@@ -471,12 +472,19 @@ _EXPANSION_RE = re.compile(r"\$[({]")
 # through a shell regardless of any expansion reference in it.
 _SHELL_ASSIGNMENT_OPERATOR = "!"
 
+# Variables make itself interprets: overriding one replaces the recipe shell, loads
+# another makefile, or injects make options, even when no recipe reads the variable.
+_RESERVED_VARIABLES = {"SHELL", "MAKESHELL", "MAKEFILES", "MAKEFLAGS", "GNUMAKEFLAGS", "MFLAGS"}
+
 # Short option letters that only tune execution and cannot select another target,
 # load/evaluate another makefile, or change directory. Dangerous letters are absent
 # on purpose (e.g. -f/--file, -C/--directory, -I/--include-dir, -o, -W).
 _ALLOWED_SHORT_FLAGS = set("BdeijklnOqRrsw")
 # Short flags whose value may be attached (-j4) or separated (-j 4).
 _SHORT_FLAGS_WITH_VALUE = set("jl")
+# make takes a separated value only when it is numeric; any other token stands alone
+# as a target or option.
+_SEPARATED_VALUE_RE = re.compile(r"[0-9]+(\.[0-9]+)?")
 # Short flags whose value is optional and only ever attached (-Oline).
 _SHORT_FLAGS_OPTIONAL_VALUE = set("O")
 
@@ -499,7 +507,7 @@ _ALLOWED_LONG_FLAGS_NO_VALUE = {
     "trace",
     "warn-undefined-variables",
 }
-# Long options that require a value, attached (--jobs=4) or separated (--jobs 4).
+# Long options that take a value, attached (--jobs=4) or separated (--jobs 4).
 _ALLOWED_LONG_FLAGS_WITH_VALUE = {
     "jobs",
     "load-average",
@@ -510,6 +518,11 @@ _ALLOWED_LONG_FLAGS_OPTIONAL_VALUE = {
     "output-sync",
     "debug",
 }
+
+
+def _takes_next_token(tokens: List[str], i: int) -> bool:
+    """Whether make would consume the token after index i as a separated option value."""
+    return i + 1 < len(tokens) and _SEPARATED_VALUE_RE.fullmatch(tokens[i + 1]) is not None
 
 
 def validate_additional_args(tokens: List[str]) -> Optional[str]:
@@ -532,8 +545,10 @@ def validate_additional_args(tokens: List[str]) -> Optional[str]:
         if not tok.startswith("-"):
             assignment = _ASSIGNMENT_RE.match(tok)
             if assignment:
-                if assignment.group(1) == _SHELL_ASSIGNMENT_OPERATOR:
+                if assignment.group(2) == _SHELL_ASSIGNMENT_OPERATOR:
                     return f"'{tok}' uses make's '!=' shell-assignment operator; its value would be run by a shell"
+                if assignment.group(1) in _RESERVED_VARIABLES:
+                    return f"'{assignment.group(1)}' is interpreted by make itself and may not be overridden"
                 if _EXPANSION_RE.search(tok[assignment.end() :]):
                     return (
                         f"'{tok}' contains a make expansion reference ('$(' or '${{'); "
@@ -554,7 +569,7 @@ def validate_additional_args(tokens: List[str]) -> Optional[str]:
                 i += 1
                 continue
             if name in _ALLOWED_LONG_FLAGS_WITH_VALUE:
-                i += 1 if sep else 2  # consume a separated value token
+                i += 2 if not sep and _takes_next_token(tokens, i) else 1
                 continue
             return f"option '--{name}' is not in the allowed make option set"
 
@@ -562,7 +577,7 @@ def validate_additional_args(tokens: List[str]) -> Optional[str]:
         body = tok[1:]
         if not body:
             return "'-' is not an allowed option"
-        consumed_separated = False
+        wants_separated = False
         j = 0
         while j < len(body):
             ch = body[j]
@@ -570,12 +585,12 @@ def validate_additional_args(tokens: List[str]) -> Optional[str]:
                 return f"option '-{ch}' is not in the allowed make option set"
             if ch in _SHORT_FLAGS_WITH_VALUE:
                 if not body[j + 1 :]:  # value is the next token
-                    consumed_separated = True
+                    wants_separated = True
                 break  # remainder of the cluster is this flag's value
             if ch in _SHORT_FLAGS_OPTIONAL_VALUE:
                 break  # remainder, if any, is an attached optional value
             j += 1
-        i += 2 if consumed_separated else 1
+        i += 2 if wants_separated and _takes_next_token(tokens, i) else 1
 
     return None
 

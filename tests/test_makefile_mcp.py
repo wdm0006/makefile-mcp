@@ -672,6 +672,15 @@ class TestMakefileMCPServer:
             'X="prefix $(shell touch pwned) suffix"',  # expansion embedded mid-value
             'X="$(wildcard *)"',  # a function taking no spaces at all
             "X!='touch pwned'",  # make's shell-assignment operator
+            "-j sneaky",  # make takes a separated value only when it is numeric
+            "-kj sneaky",
+            "--jobs sneaky",
+            "-l sneaky",
+            "--load-average sneaky",
+            "--max-load sneaky",
+            "-j -f/path/to/other.mk",
+            "SHELL=/path/to/program",  # replaces the shell that runs every recipe
+            "MAKEFILES=/path/to/other.mk",  # loads another makefile
         ],
     )
     @patch("subprocess.run")
@@ -1984,3 +1993,47 @@ class TestRealMakeDryRun:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="requires a make executable")
+class TestRealMakeBoundaryRegression:
+    """Prove against a real make that additional_args cannot leave the exposed target."""
+
+    @pytest.fixture
+    def project(self, tmp_path):
+        """A Makefile with an excluded target, plus a makefile and a shell that leave markers."""
+        (tmp_path / "Makefile").write_text("safe:\n\t@echo safe\n\ndeploy:\n\t@touch deployed\n")
+        (tmp_path / "other.mk").write_text(f"$(shell touch {tmp_path}/loaded)\n")
+        fake_shell = tmp_path / "fake_shell"
+        fake_shell.write_text(f"#!/bin/sh\ntouch {tmp_path}/shelled\n")
+        fake_shell.chmod(0o755)
+        return tmp_path
+
+    CASES = [
+        ("-j deploy", "deployed"),
+        ("--jobs deploy", "deployed"),
+        ("--load-average deploy", "deployed"),
+        ("-j -f{root}/other.mk", "loaded"),
+        ("MAKEFILES={root}/other.mk", "loaded"),
+        ("SHELL={root}/fake_shell", "shelled"),
+    ]
+
+    @pytest.mark.parametrize(("additional_args", "marker"), CASES)
+    def test_real_make_would_leave_the_target(self, project, additional_args, marker):
+        """Control: without validation, real make honours each of these arguments."""
+        subprocess.run(
+            ["make", "-C", str(project), "-f", str(project / "Makefile"), "safe"]
+            + additional_args.format(root=project).split(),
+            capture_output=True,
+            timeout=60,
+        )
+        assert (project / marker).exists()
+
+    @pytest.mark.parametrize(("additional_args", "marker"), CASES)
+    def test_server_rejects_it(self, project, additional_args, marker):
+        server = makefile_mcp.initialize_makefile_mcp(["--makefile", str(project / "Makefile"), "--exclude", "deploy"])
+        result = server.create_make_tool("safe", "Safe")(additional_args=additional_args.format(root=project))
+
+        assert not (project / marker).exists()
+        assert result["status"] == "error"
+        assert "Rejected additional_args" in result["message"]

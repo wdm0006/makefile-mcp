@@ -208,6 +208,11 @@ class TestAllowlistScanner:
             ["--silent", "--jobs", "4"],
             ["-O", "-k"],
             ["--jobs", "4", "-k"],
+            ["-j"],
+            ["--jobs"],
+            ["-j", "-k"],
+            ["--jobs", "VERBOSE=1"],
+            ["SHELLCHECK=1"],
         ],
     )
     def test_accepted_shapes(self, tokens):
@@ -239,6 +244,12 @@ class TestAllowlistScanner:
             (["-j", "4", "-z"], "option '-z' is not in the allowed make option set"),
             (["-Oj", "2"], "'2' is not an allowed variable assignment or option (it would select another target)"),
             (["-Oj", "-z"], "option '-z' is not in the allowed make option set"),
+            (["-j", "--eval=x"], "option '--eval' is not in the allowed make option set"),
+            (["--jobs", "-fother.mk"], "option '-f' is not in the allowed make option set"),
+            (["-l", "4x"], "'4x' is not an allowed variable assignment or option (it would select another target)"),
+            (["SHELL=/tmp/x"], "'SHELL' is interpreted by make itself and may not be overridden"),
+            (["MAKEFILES:=x.mk"], "'MAKEFILES' is interpreted by make itself and may not be overridden"),
+            (["MAKEFLAGS+=-n"], "'MAKEFLAGS' is interpreted by make itself and may not be overridden"),
         ],
     )
     def test_rejected_shapes(self, tokens, message):
